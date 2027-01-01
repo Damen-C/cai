@@ -219,7 +219,7 @@ footer {
 }
 
 .nav-links a:hover {
-    color: #007BFF;
+    color: #005FCC;
 }
 
 .nav-links a:hover::after {
@@ -232,7 +232,7 @@ footer {
 }
 
 .social-links a:hover {
-    color: #007BFF;
+    color: #005FCC;
 }
 
 /* Hamburger Icon Animation */
@@ -347,7 +347,7 @@ img {
 }
 
 .load-more-link:hover {
-    color: #007BFF;
+    color: #005FCC;
 }
 
 .load-more-link:hover::after {
@@ -380,6 +380,6 @@ img {
 
 /* Reusable Accent Link Style */
 .accent-link {
-    color: #007BFF;
-    text-decoration: none;
+    color: #005FCC;
+    text-decoration: underline;
 }
