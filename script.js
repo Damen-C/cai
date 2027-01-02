@@ -192,31 +192,17 @@ const fetchMediumFeed = async (requestUrl) => {
 
         const controller = new AbortController();
         const timeoutMs = Math.min(mediumRequestTimeoutMs, remainingTimeMs);
-        let timedOut = false;
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
         let response;
-        let data;
+        let body;
         let requestError;
-        const timeoutId = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-        }, timeoutMs);
 
         try {
             response = await fetch(requestUrl, { signal: controller.signal });
             if (response.ok) {
-                try {
-                    data = await response.json();
-                } catch (error) {
-                    if (!timedOut) {
-                        throw error;
-                    }
-                    requestError = error;
-                }
+                body = await response.text();
             }
         } catch (error) {
-            if (response && !timedOut) {
-                throw error;
-            }
             requestError = error;
         } finally {
             clearTimeout(timeoutId);
@@ -232,7 +218,8 @@ const fetchMediumFeed = async (requestUrl) => {
             }
             retryAfterMs = getRetryAfterDelay(response);
         } else {
-            return data;
+            // Parse outside the retry path so malformed JSON fails immediately.
+            return JSON.parse(body);
         }
 
         if (attempt === mediumMaxAttempts) {

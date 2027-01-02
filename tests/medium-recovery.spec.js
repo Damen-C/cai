@@ -76,6 +76,61 @@ const expectFeedFallback = (page) =>
   expect(page.locator('[data-dynamic-container="true"] .blog-placeholder'))
     .toHaveText('Unable to load Medium posts at the moment.');
 
+const mockMediumBodyFailure = async (page, failure) => {
+  await page.addInitScript((failure) => {
+    const originalFetch = window.fetch;
+    window.feedRequestCount = 0;
+    window.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith('https://api.rss2json.com/')) {
+        return originalFetch(input, init);
+      }
+
+      window.feedRequestCount += 1;
+      if (window.feedRequestCount > 1) {
+        return Response.json({
+          status: 'ok',
+          items: [{ title: 'Recovered article', link: 'https://medium.com/@cd_24/recovered', description: 'Recovered' }],
+        });
+      }
+
+      const partial = '{"status":';
+      if (failure === 'malformed') {
+        return new Response(partial, { status: 200 });
+      }
+
+      // Headers arrive successfully, then the stream fails after the first chunk.
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(partial));
+        },
+        pull(controller) {
+          controller.error(new TypeError('Connection interrupted'));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+  }, failure);
+};
+
+test('retries an interrupted Medium response body after HTTP 200', async ({ page }) => {
+  await mockMediumBodyFailure(page, 'interrupted');
+  await page.goto(pathToFileURL(path.resolve(__dirname, '..', 'index.html')).href);
+
+  await expect(page.locator('[data-dynamic-container="true"] h3')).toHaveText('Recovered article');
+  await expectStaticArticlesVisible(page);
+  expect(await page.evaluate(() => window.feedRequestCount)).toBe(2);
+});
+
+test('does not retry a complete Medium response containing malformed JSON', async ({ page }) => {
+  await mockMediumBodyFailure(page, 'malformed');
+  await page.goto(pathToFileURL(path.resolve(__dirname, '..', 'index.html')).href);
+
+  await expectFeedFallback(page);
+  await expectStaticArticlesVisible(page);
+  expect(await page.evaluate(() => window.feedRequestCount)).toBe(1);
+});
+
 test('stops after three failed Medium feed attempts and preserves static articles', async ({ page }) => {
   let requestCount = 0;
 
