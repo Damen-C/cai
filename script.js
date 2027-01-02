@@ -39,7 +39,7 @@ const blogsList = document.getElementById('blogsList');
 const blogPostsInitiallyVisible = 3;
 const defaultExcerptLength = 320;
 let blogsExpanded = false;
-const normalizeLink = (link = '') => link.split('?')[0];
+const normalizeLink = (link = '') => link.split(/[?#]/)[0];
 const staticPostLinks = blogsList
     ? new Set(
         Array.from(blogsList.querySelectorAll('[data-post-url]'))
@@ -101,7 +101,16 @@ const renderMediumPosts = (items) => {
 
     dynamicBlogsContainer.innerHTML = '';
 
-    const filteredItems = items.filter((item) => !staticPostLinks.has(normalizeLink(item.link)));
+    const seenPostLinks = new Set(staticPostLinks);
+    const filteredItems = items.filter((item) => {
+        const link = normalizeLink(item.link);
+        if (seenPostLinks.has(link)) {
+            return false;
+        }
+
+        seenPostLinks.add(link);
+        return true;
+    });
 
     if (!filteredItems.length) {
         dynamicBlogsContainer.innerHTML = '<p class="blog-placeholder">No newer Medium posts right now.</p>';
@@ -150,6 +159,108 @@ const showBlogError = (message) => {
     }
 };
 
+const mediumRequestTimeoutMs = 5000;
+const mediumMaxAttempts = 3;
+const mediumMaxAutomaticWaitMs = 10000;
+const mediumExecutionDeadlineMs = 25000;
+const mediumRetryBaseDelayMs = 1000;
+
+const getRetryAfterDelay = (response) => {
+    const retryAfter = response.headers.get('Retry-After');
+    if (!retryAfter) {
+        return null;
+    }
+
+    const value = retryAfter.trim();
+    if (/^\d+$/.test(value)) {
+        return Number(value) * 1000;
+    }
+
+    const retryAt = Date.parse(value);
+    return Number.isNaN(retryAt) ? null : Math.max(0, retryAt - Date.now());
+};
+
+const fetchMediumFeed = async (requestUrl) => {
+    const deadline = performance.now() + mediumExecutionDeadlineMs;
+    let totalWaitMs = 0;
+    let lastError;
+
+    for (let attempt = 1; attempt <= mediumMaxAttempts; attempt += 1) {
+        const remainingTimeMs = deadline - performance.now();
+        if (remainingTimeMs <= 0) {
+            throw lastError || new Error('Medium feed request exceeded its execution deadline.');
+        }
+
+        const controller = new AbortController();
+        const timeoutMs = Math.min(mediumRequestTimeoutMs, remainingTimeMs);
+        let timedOut = false;
+        let response;
+        let data;
+        let requestError;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, timeoutMs);
+
+        try {
+            response = await fetch(requestUrl, { signal: controller.signal });
+            if (response.ok) {
+                try {
+                    data = await response.json();
+                } catch (error) {
+                    if (!timedOut) {
+                        throw error;
+                    }
+                    requestError = error;
+                }
+            }
+        } catch (error) {
+            if (response && !timedOut) {
+                throw error;
+            }
+            requestError = error;
+        } finally {
+            clearTimeout(timeoutId);
+        }
+
+        let retryAfterMs = null;
+        if (requestError) {
+            lastError = requestError;
+        } else if (!response.ok) {
+            lastError = new Error(`Medium feed request failed with status ${response.status}`);
+            if (response.status !== 429 && response.status !== 503) {
+                throw lastError;
+            }
+            retryAfterMs = getRetryAfterDelay(response);
+        } else {
+            return data;
+        }
+
+        if (attempt === mediumMaxAttempts) {
+            throw lastError;
+        }
+
+        const backoffCeilingMs = mediumRetryBaseDelayMs * (2 ** (attempt - 1));
+        const retryDelayMs = Math.max(
+            Math.random() * backoffCeilingMs,
+            retryAfterMs || 0,
+        );
+        const remainingWaitMs = mediumMaxAutomaticWaitMs - totalWaitMs;
+        const remainingDeadlineMs = deadline - performance.now();
+
+        if (retryDelayMs > remainingWaitMs || retryDelayMs >= remainingDeadlineMs) {
+            throw lastError;
+        }
+
+        if (retryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            totalWaitMs += retryDelayMs;
+        }
+    }
+
+    throw lastError;
+};
+
 const fetchMediumPosts = async () => {
     if (!blogsList) {
         return;
@@ -166,12 +277,7 @@ const fetchMediumPosts = async () => {
     const requestUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`;
 
     try {
-        const response = await fetch(requestUrl);
-        if (!response.ok) {
-            throw new Error(`Medium feed request failed with status ${response.status}`);
-        }
-
-        const data = await response.json();
+        const data = await fetchMediumFeed(requestUrl);
 
         if (data.status !== 'ok' || !Array.isArray(data.items)) {
             throw new Error('Medium feed returned an unexpected response.');
