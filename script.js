@@ -182,7 +182,6 @@ const getRetryAfterDelay = (response) => {
 
 const fetchMediumFeed = async (requestUrl) => {
     const deadline = performance.now() + mediumExecutionDeadlineMs;
-    let totalWaitMs = 0;
     let lastError;
 
     for (let attempt = 1; attempt <= mediumMaxAttempts; attempt += 1) {
@@ -245,16 +244,14 @@ const fetchMediumFeed = async (requestUrl) => {
             Math.random() * backoffCeilingMs,
             retryAfterMs || 0,
         );
-        const remainingWaitMs = mediumMaxAutomaticWaitMs - totalWaitMs;
         const remainingDeadlineMs = deadline - performance.now();
 
-        if (retryDelayMs > remainingWaitMs || retryDelayMs >= remainingDeadlineMs) {
+        if (retryDelayMs > mediumMaxAutomaticWaitMs || retryDelayMs >= remainingDeadlineMs) {
             throw lastError;
         }
 
         if (retryDelayMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-            totalWaitMs += retryDelayMs;
         }
     }
 

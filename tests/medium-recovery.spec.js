@@ -317,3 +317,47 @@ test('enforces the overall deadline when a retry timer runs late', async ({ page
   await page.clock.runFor(10000);
   expect(requestCount).toBe(3);
 });
+
+test('allows each individual wait within the limit even when combined waits exceed ten seconds', async ({ page }) => {
+  let requestCount = 0;
+  await setupMediumTiming(page, 0.5);
+  await page.route('https://api.rss2json.com/**', async (route) => {
+    requestCount += 1;
+    if (requestCount <= 2) {
+      await fulfillFeedError(route, 429, {
+        'Retry-After': '6',
+        'Access-Control-Expose-Headers': 'Retry-After',
+      });
+      return;
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({
+        status: 'ok',
+        items: [{
+          title: 'Recovered after individual waits',
+          link: 'https://medium.com/@cd_24/individual-waits',
+          description: 'A mocked post after two permitted waits.',
+        }],
+      }),
+    });
+  });
+
+  await page.goto(pathToFileURL(path.resolve(__dirname, '..', 'index.html')).href);
+  await expect.poll(async () => (await mediumTiming(page)).timers.filter((timer) => timer.delay === 6000).length).toBe(1);
+  await page.clock.runFor(6000);
+  await expect.poll(() => requestCount).toBe(2);
+  await expect.poll(async () => {
+    const waits = (await mediumTiming(page)).timers.filter((timer) => timer.delay === 6000).length;
+    const placeholder = page.locator('[data-dynamic-container="true"] .blog-placeholder');
+    return waits === 2 || await placeholder.textContent() === 'Unable to load Medium posts at the moment.';
+  }).toBe(true);
+  await page.clock.runFor(6000);
+
+  await expectStaticArticlesVisible(page);
+  await expect.soft(page.locator('[data-dynamic-container="true"] h3')).toHaveText('Recovered after individual waits');
+  expect.soft(requestCount).toBe(3);
+});
